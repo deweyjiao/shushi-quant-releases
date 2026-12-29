@@ -70,8 +70,19 @@ def find_sdk_tool(name: str) -> str:
         raise RuntimeError(f"找不到 Android build-tools 工具 {name}")
     candidates.sort(key=_version_key, reverse=True)
     chosen = candidates[0]
-    os.chmod(chosen, 0o755)
-    return chosen
+    if os.access(chosen, os.X_OK):
+        return chosen
+    try:
+        os.chmod(chosen, 0o755)
+        return chosen
+    except OSError:
+        pass
+    # GitHub runner 的 SDK 可能是只读的；复制到临时目录再赋可执行权限。
+    copy_dir = tempfile.mkdtemp(prefix="ota-tool-")
+    dest = os.path.join(copy_dir, name)
+    shutil.copy2(chosen, dest)
+    os.chmod(dest, 0o755)
+    return dest
 
 
 def run_checked(cmd: list[str], timeout: int = 1200) -> str:
