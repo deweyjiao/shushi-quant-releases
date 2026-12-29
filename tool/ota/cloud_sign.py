@@ -112,10 +112,15 @@ def assert_manifest_matches(remote: dict, expected: dict) -> None:
 def main() -> int:
     repo = os.environ["GITHUB_REPOSITORY"]
     token = os.environ.get("GH_TOKEN") or os.environ["GITHUB_TOKEN"]
-    signer_tag = os.environ.get("GITHUB_REF_NAME") or os.environ["RELEASE_TAG"]
-    if not signer_tag.startswith(SIGNER_TAG_PREFIX):
-        raise RuntimeError(f"非签名触发 tag: {signer_tag}")
-    release_tag = signer_tag[len(SIGNER_TAG_PREFIX):]
+    # workflow_dispatch 通过 RELEASE_TAG 输入指定草稿 Release；
+    # 兼容旧的一次性 ota-sign-* tag 触发方式。
+    release_tag = (os.environ.get("RELEASE_TAG") or "").strip()
+    if not release_tag:
+        ref_name = os.environ.get("GITHUB_REF_NAME") or ""
+        if ref_name.startswith(SIGNER_TAG_PREFIX):
+            release_tag = ref_name[len(SIGNER_TAG_PREFIX):]
+    if not release_tag:
+        raise RuntimeError("缺少 RELEASE_TAG 输入")
 
     for name in ("SIGNING_KEY", "KEY_STORE_PASSWORD", "KEY_ALIAS", "KEY_PASSWORD"):
         if not os.environ.get(name):
