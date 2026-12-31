@@ -26,6 +26,8 @@ APPLICATION_ID = "com.finance.finance_chart"
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 
 SUPPORTED_ABIS = ("arm64-v8a", "x86_64")
+PATCH_FORMAT_HDIFF_WD = "hdiff-wd"
+SUPPORTED_PATCH_FORMATS = (PATCH_FORMAT_HDIFF_WD,)
 OUTPUT_ASSET_NAMES = {
     "arm64-v8a": "shushi-arm64-v8a.apk",
     "x86_64": "shushi-x86_64.apk",
@@ -80,7 +82,20 @@ def asset_download_url(repo: str, tag: str, asset_name: str) -> str:
     )
 
 
-def build_manifest(meta: dict, package_results: dict[str, dict]) -> dict:
+def patch_asset_name(abi: str, from_sha256: str, to_sha256: str) -> str:
+    """差分包资产名：用新旧 APK 的 SHA-256 前缀唯一标识一对版本。"""
+    from_sha = str(from_sha256).lower()
+    to_sha = str(to_sha256).lower()
+    if not SHA256_RE.match(from_sha) or not SHA256_RE.match(to_sha):
+        raise ValueError("patch_asset_name 需要合法的 SHA-256")
+    return f"patch-{abi}-{from_sha[:16]}-to-{to_sha[:16]}.hdiff"
+
+
+def build_manifest(
+    meta: dict,
+    package_results: dict[str, dict],
+    patch_results: dict[str, list[dict]] | None = None,
+) -> dict:
     if not package_results:
         raise ValueError("至少要发布一个架构的安装包")
     release_tag = meta["releaseTag"]
@@ -102,6 +117,9 @@ def build_manifest(meta: dict, package_results: dict[str, dict]) -> dict:
             "size": int(p["size"]),
             "sha256": p["sha256"].lower(),
         }
+        patches = (patch_results or {}).get(abi) or []
+        if patches:
+            packages[abi]["patches"] = [dict(patch) for patch in patches]
 
     manifest = {
         "schema": 1,
@@ -141,6 +159,41 @@ def validate_manifest(manifest: dict) -> None:
             isinstance(u, str) and u.startswith("https://") for u in urls
         ):
             raise ValueError(f"packages.{abi} 缺少 HTTPS 下载地址")
+        patches = pkg.get("patches")
+        if patches is None:
+            continue
+        if not isinstance(patches, list):
+            raise ValueError(f"packages.{abi}.patches 必须是数组")
+        seen_from: set[str] = set()
+        for patch in patches:
+            if not isinstance(patch, dict):
+                raise ValueError(f"packages.{abi}.patches 条目格式错误")
+            from_sha = str(patch.get("fromSha256", "")).lower()
+            to_sha = str(patch.get("toSha256", "")).lower()
+            if not SHA256_RE.match(from_sha) or not SHA256_RE.match(to_sha):
+                raise ValueError(f"packages.{abi}.patches 的 from/to SHA-256 无效")
+            if from_sha == to_sha:
+                raise ValueError(f"packages.{abi}.patches 的 from/to SHA-256 不能相同")
+            if to_sha != sha:
+                raise ValueError(f"packages.{abi}.patches 的 toSha256 必须等于 packages.{abi}.sha256")
+            if from_sha in seen_from:
+                raise ValueError(f"packages.{abi}.patches 存在重复 fromSha256")
+            seen_from.add(from_sha)
+            if patch.get("format") not in SUPPORTED_PATCH_FORMATS:
+                raise ValueError(f"packages.{abi}.patches 的 format 不受支持")
+            if int(patch.get("size", 0)) <= 0:
+                raise ValueError(f"packages.{abi}.patches 的 size 无效")
+            if not SHA256_RE.match(str(patch.get("sha256", "")).lower()):
+                raise ValueError(f"packages.{abi}.patches 的 sha256 无效")
+            patch_urls = patch.get("urls")
+            if not isinstance(patch_urls, list) or not patch_urls or not all(
+                isinstance(u, str) and u.startswith("https://") for u in patch_urls
+            ):
+                raise ValueError(f"packages.{abi}.patches 缺少 HTTPS 下载地址")
+            if "fromVersionCode" in patch and int(patch["fromVersionCode"]) <= 0:
+                raise ValueError(f"packages.{abi}.patches 的 fromVersionCode 无效")
+            if "fromVersionName" in patch and not str(patch["fromVersionName"]).strip():
+                raise ValueError(f"packages.{abi}.patches 的 fromVersionName 为空")
 
 
 def manifest_to_json_bytes(manifest: dict) -> bytes:
